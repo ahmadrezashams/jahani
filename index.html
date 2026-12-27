@@ -1,0 +1,385 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Zahra Leap — Endless Jumper</title>
+<style>
+  *{box-sizing:border-box}
+  html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#17131a}
+  body{font-family:system-ui,-apple-system,Segoe UI,sans-serif;display:grid;place-items:center}
+  #wrap{position:relative;width:min(100vw,760px);height:100vh;max-height:100vh;overflow:hidden;background:#222}
+  canvas{display:block;width:100%;height:100%;image-rendering:auto}
+  #hud{position:absolute;top:14px;left:14px;right:14px;display:flex;justify-content:space-between;align-items:flex-start;pointer-events:none}
+  .pill{padding:9px 15px;border:1px solid rgba(255,255,255,.22);border-radius:14px;background:rgba(18,20,24,.72);backdrop-filter:blur(6px);color:#fff;font-weight:800;letter-spacing:.4px;box-shadow:0 4px 20px rgba(0,0,0,.25)}
+  #start{position:absolute;inset:0;display:grid;place-items:center;background:rgba(9,10,13,.35)}
+  .card{width:min(90%,390px);padding:28px;border-radius:22px;text-align:center;background:rgba(21,24,27,.92);border:1px solid rgba(255,255,255,.14);color:#fff;box-shadow:0 20px 60px rgba(0,0,0,.45)}
+  h1{margin:0 0 8px;font-size:30px}
+  p{margin:8px 0 18px;color:#cbd0d5;line-height:1.5}
+  button{border:0;border-radius:14px;padding:12px 22px;font-size:17px;font-weight:800;cursor:pointer;background:#9fc95c;color:#16200f}
+  #gameover{display:none}
+  #controls{position:absolute;left:0;right:0;bottom:18px;display:flex;justify-content:space-between;padding:0 20px;pointer-events:none}
+  .ctrl{pointer-events:auto;width:70px;height:70px;border-radius:50%;border:1px solid rgba(255,255,255,.22);background:rgba(20,22,25,.42);color:#fff;font-size:28px;backdrop-filter:blur(5px);touch-action:none}
+  .hint{font-size:13px;color:#9da3a8;margin-top:12px}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="game"></canvas>
+  <div id="hud">
+    <div class="pill">HEIGHT <span id="score">0</span> m</div>
+    <div class="pill">BEST <span id="best">0</span> m</div>
+  </div>
+
+  <div id="start">
+    <div class="card">
+      <h1>Forest Leap</h1>
+      <p>Jump automatically from platform to platform. Move left and right and climb as high as you can.</p>
+      <button id="play">START GAME</button>
+      <div class="hint">A / D or ← / → • Touch the buttons on mobile</div>
+    </div>
+  </div>
+
+  <div id="gameover">
+    <div class="card">
+      <h1>Game Over</h1>
+      <p>You reached <b><span id="finalScore">0</span> m</b>.</p>
+      <button id="restart">PLAY AGAIN</button>
+    </div>
+  </div>
+
+  <div id="controls">
+    <button class="ctrl" id="left">◀</button>
+    <button class="ctrl" id="right">▶</button>
+  </div>
+</div>
+
+<script>
+
+const JUMP_SRC ="jump.png"
+const RUN_SRC ="sit_02.png"
+
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+const wrap = document.getElementById("wrap");
+
+const runImg = new Image(), jumpImg = new Image();
+runImg.src = RUN_SRC; jumpImg.src = JUMP_SRC;
+
+let W=760,H=900,dpr=1;
+function resize(){
+  const r=wrap.getBoundingClientRect();
+  dpr=Math.min(devicePixelRatio||1,2);
+  W=Math.max(320,Math.floor(r.width));
+  H=Math.max(560,Math.floor(r.height));
+  canvas.width=W*dpr; canvas.height=H*dpr;
+  canvas.style.width=W+"px"; canvas.style.height=H+"px";
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+}
+addEventListener("resize",resize); resize();
+
+const keys={left:false,right:false};
+let facing=1; // 1 = right, -1 = left
+addEventListener("keydown",e=>{
+  if(["ArrowLeft","a","A"].includes(e.key)){keys.left=true;e.preventDefault()}
+  if(["ArrowRight","d","D"].includes(e.key)){keys.right=true;e.preventDefault()}
+});
+addEventListener("keyup",e=>{
+  if(["ArrowLeft","a","A"].includes(e.key)){keys.left=false}
+  if(["ArrowRight","d","D"].includes(e.key)){keys.right=false}
+});
+function bindHold(id,key){
+  const el=document.getElementById(id);
+  const on=e=>{e.preventDefault();keys[key]=true};
+  const off=e=>{e.preventDefault();keys[key]=false};
+  ["pointerdown","touchstart"].forEach(x=>el.addEventListener(x,on,{passive:false}));
+  ["pointerup","pointercancel","pointerleave","touchend"].forEach(x=>el.addEventListener(x,off,{passive:false}));
+}
+bindHold("left","left"); bindHold("right","right");
+
+let player, platforms, enemies, cameraY, highestY, score, running=false, last=0;
+let best=Number(localStorage.getItem("forestLeapBest")||0);
+document.getElementById("best").textContent=best;
+
+const gravity=1550;
+const jumpVelocity=-690;
+const moveSpeed=300;
+const accel=1900;
+const maxPlatforms=18;
+
+function rand(a,b){return a+Math.random()*(b-a)}
+
+function spawnEnemyOnPlatform(p, speedBonus=0){
+  if(!p || p.enemySpawned) return false;
+  p.enemySpawned=true;
+  const w=34, h=34;
+  enemies.push({
+    x:p.x+p.w/2-w/2,
+    y:p.y-h,
+    w,h,
+    vx:(Math.random()<.5?-1:1)*(65+speedBonus),
+    speed:65+speedBonus,
+    alive:true,
+    platform:p
+  });
+  return true;
+}
+
+function spawnEnemiesByDifficulty(){
+  // The first enemy is always on the first upper platform, close to the start.
+  if(enemies.length===0 && platforms.length>1) spawnEnemyOnPlatform(platforms[1],0);
+
+  // Every ~120 score points, allow one more enemy to enter the run.
+  const target=Math.min(6,1+Math.floor(score/120));
+  if(enemies.length>=target) return;
+
+  const candidates=platforms.filter((p,i)=>i>0 && !p.enemySpawned && p.y<player.y-40);
+  // Prefer platforms that are already in or near the visible play area.
+  candidates.sort((a,b)=>Math.abs((a.y-cameraY)-H*.5)-Math.abs((b.y-cameraY)-H*.5));
+  while(enemies.length<target && candidates.length){
+    const p=candidates.shift();
+    const difficulty=Math.min(130, Math.floor(score*.35));
+    spawnEnemyOnPlatform(p,difficulty);
+  }
+}
+function reset(){
+  player={x:W/2-25,y:H-200,w:52,h:68,vx:0,vy:jumpVelocity};
+  cameraY=0; highestY=player.y; score=0;
+  platforms=[];
+  enemies=[];
+  // Starting platform and a reachable staircase.
+  platforms.push({x:W/2-75,y:H-75,w:150,h:18});
+  let y=H-170;
+  let x=W/2-60;
+  for(let i=0;i<13;i++){
+    y-=rand(78,118);
+    x=Math.max(18,Math.min(W-138,x+rand(-150,150)));
+    platforms.push({x,y,w:rand(105,145),h:18});
+  }
+  // Put the first enemy low in the level, on the first reachable upper platform.
+  spawnEnemyOnPlatform(platforms[1],0);
+}
+function addPlatform(){
+  const top=Math.min(...platforms.map(p=>p.y));
+  const prev=platforms.find(p=>p.y===top);
+  let x=prev ? prev.x+rand(-160,160) : rand(20,W-140);
+  x=Math.max(16,Math.min(W-140,x));
+  platforms.push({x,y:top-rand(78,120),w:rand(105,145),h:18});
+}
+function startGame(){
+  reset(); running=true;
+  document.getElementById("start").style.display="none";
+  document.getElementById("gameover").style.display="none";
+  last=performance.now(); requestAnimationFrame(loop);
+}
+function endGame(){
+  running=false;
+  best=Math.max(best,score);
+  localStorage.setItem("forestLeapBest",best);
+  document.getElementById("best").textContent=best;
+  document.getElementById("finalScore").textContent=score;
+  document.getElementById("gameover").style.display="grid";
+}
+document.getElementById("play").onclick=startGame;
+document.getElementById("restart").onclick=startGame;
+
+function update(dt){
+  if(keys.left){
+    player.vx-=accel*dt;
+    facing=-1;
+  }
+  if(keys.right){
+    player.vx+=accel*dt;
+    facing=1;
+  }
+  if(!keys.left&&!keys.right) player.vx*=Math.pow(.08,dt);
+  player.vx=Math.max(-moveSpeed,Math.min(moveSpeed,player.vx));
+  player.x+=player.vx*dt;
+  if(player.x<-20) player.x=W-15;
+  if(player.x>W-32) player.x=-15;
+
+  const oldBottom=player.y+player.h;
+  player.vy+=gravity*dt;
+  player.vy=Math.min(player.vy,1000);
+  player.y+=player.vy*dt;
+
+  // Landing only while falling and crossing a platform top.
+  if(player.vy>0){
+    for(const p of platforms){
+      const newBottom=player.y+player.h;
+      if(oldBottom<=p.y && newBottom>=p.y &&
+         player.x+player.w-10>p.x && player.x+10<p.x+p.w){
+        player.y=p.y-player.h;
+        player.vy=jumpVelocity;
+        break;
+      }
+    }
+  }
+
+  // Enemies patrol their platform. Higher score = faster enemies.
+  for(const e of enemies){
+    if(!e.alive) continue;
+    e.speed=Math.min(195,65+score*.35);
+    e.vx=(e.vx<0?-1:1)*e.speed;
+    e.x+=e.vx*dt;
+    const left=e.platform.x+3;
+    const right=e.platform.x+e.platform.w-e.w-3;
+    if(e.x<=left){e.x=left;e.vx=e.speed}
+    if(e.x>=right){e.x=right;e.vx=-e.speed}
+
+    // If the player lands on an enemy from above, remove it.
+    const playerBottom=player.y+player.h;
+    const enemyTop=e.y;
+    const overlapX=player.x+player.w-9>e.x && player.x+9<e.x+e.w;
+    if(overlapX && player.vy>0 &&
+       playerBottom>=enemyTop && playerBottom<=enemyTop+22){
+      e.alive=false;
+      player.y=e.y-player.h;
+      player.vy=jumpVelocity*.88;
+    } else if(overlapX &&
+              player.y+player.h>e.y+8 &&
+              player.y<e.y+e.h-5){
+      // Touching an enemy from the side/bottom ends the run.
+      endGame();
+      return;
+    }
+  }
+
+  enemies=enemies.filter(e=>e.alive && e.y-cameraY<H+180 && e.platform.y-cameraY<H+180);
+  spawnEnemiesByDifficulty();
+
+  // Camera follows player upward.
+  const target=H*0.38;
+  const screenY=player.y-cameraY;
+  if(screenY<target) cameraY-=target-screenY;
+
+  highestY=Math.min(highestY,player.y);
+  score=Math.max(score,Math.floor((-highestY+(H-170))/10));
+
+  while(platforms.length<maxPlatforms) addPlatform();
+  platforms=platforms.filter(p=>p.y-cameraY<H+160);
+
+  if(player.y-cameraY>H+120) endGame();
+  document.getElementById("score").textContent=score;
+}
+
+function drawBackground(){
+  // Hand-painted forest-style procedural background.
+  const g=ctx.createLinearGradient(0,0,0,H);
+  g.addColorStop(0,"#3b3f50"); g.addColorStop(.55,"#303640"); g.addColorStop(1,"#1f2825");
+  ctx.fillStyle=g; ctx.fillRect(0,0,W,H);
+
+  ctx.globalAlpha=.16;
+  for(let i=0;i<55;i++){
+    const x=(i*83)%W, y=((i*127)%H);
+    ctx.fillStyle="#c5c6b6";
+    ctx.beginPath(); ctx.arc(x,y,1.5+(i%3),0,Math.PI*2); ctx.fill();
+  }
+  ctx.globalAlpha=1;
+
+  // distant pine silhouettes
+  for(let layer=0;layer<3;layer++){
+    const base=H*.62+layer*70;
+    ctx.globalAlpha=.18+.07*layer;
+    ctx.fillStyle=layer===0?"#9ca2a0":layer===1?"#6f7777":"#4c5855";
+    for(let x=-30;x<W+60;x+=45){
+      const h=90+((x*7+layer*31)%70);
+      ctx.beginPath();
+      ctx.moveTo(x,base); ctx.lineTo(x+22,base-h); ctx.lineTo(x+45,base); ctx.closePath(); ctx.fill();
+    }
+  }
+  ctx.globalAlpha=1;
+
+  // side wooden frame
+  ctx.fillStyle="#211a22"; ctx.fillRect(0,0,28,H); ctx.fillRect(W-28,0,28,H);
+  ctx.fillStyle="#392b2e";
+  for(let y=0;y<H;y+=85){ctx.fillRect(4,y,4,55);ctx.fillRect(W-8,y+25,4,55)}
+}
+
+function drawPlatform(p){
+  const sy=p.y-cameraY;
+  if(sy<-30||sy>H+30)return;
+  ctx.save();
+  ctx.fillStyle="#172014";
+  ctx.strokeStyle="#0d120b"; ctx.lineWidth=3;
+  roundRect(ctx,p.x,sy,p.w,p.h,4); ctx.fill(); ctx.stroke();
+  ctx.fillStyle="#607c3e";
+  roundRect(ctx,p.x+3,sy+3,p.w-6,p.h-6,3); ctx.fill();
+  ctx.fillStyle="rgba(255,255,255,.12)";
+  ctx.fillRect(p.x+7,sy+5,p.w-14,2);
+  // little bolts
+  ctx.fillStyle="#26351b";
+  ctx.beginPath();ctx.arc(p.x+9,sy+p.h/2,3,0,7);ctx.arc(p.x+p.w-9,sy+p.h/2,3,0,7);ctx.fill();
+  ctx.restore();
+}
+function roundRect(c,x,y,w,h,r){
+  c.beginPath();c.moveTo(x+r,y);c.arcTo(x+w,y,x+w,y+h,r);c.arcTo(x+w,y+h,x,y+h,r);c.arcTo(x,y+h,x,y,r);c.arcTo(x,y,x+w,y,r);c.closePath();
+}
+function drawEnemy(e){
+  const sy=e.y-cameraY;
+  if(sy<-50||sy>H+50||!e.alive)return;
+  ctx.save();
+  ctx.translate(e.x+e.w/2,sy+e.h/2);
+  ctx.fillStyle="#3a2020";
+  ctx.strokeStyle="#160f12";
+  ctx.lineWidth=3;
+  ctx.beginPath();
+  ctx.arc(0,2,15,0,Math.PI*2);
+  ctx.fill(); ctx.stroke();
+
+  // little horns
+  ctx.beginPath();
+  ctx.moveTo(-11,-10); ctx.lineTo(-15,-20); ctx.lineTo(-5,-13);
+  ctx.moveTo(11,-10); ctx.lineTo(15,-20); ctx.lineTo(5,-13);
+  ctx.fill();
+
+  // eyes
+  ctx.fillStyle="#f3d36a";
+  ctx.beginPath();
+  ctx.arc(-6,-2,3.5,0,Math.PI*2);
+  ctx.arc(6,-2,3.5,0,Math.PI*2);
+  ctx.fill();
+
+  // mouth
+  ctx.fillStyle="#130d0f";
+  ctx.beginPath();
+  ctx.arc(0,6,7,0,Math.PI);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawPlayer(){
+  const jumping=player.vy<70;
+  const img=jumping?jumpImg:runImg;
+  if(!img.complete||!img.naturalWidth)return;
+  const targetH=125;
+  const aspect=img.naturalWidth/img.naturalHeight;
+  const dw=targetH*aspect, dh=targetH;
+  ctx.save();
+  ctx.imageSmoothingEnabled=false;
+
+  // Flip the character horizontally according to movement direction.
+  const centerX=player.x+player.w/2;
+  ctx.translate(centerX,0);
+  ctx.scale(facing,1);
+  ctx.drawImage(img,-dw/2,player.y-cameraY+(player.h-dh)+5,dw,dh);
+
+  ctx.restore();
+}
+
+function draw(){
+  drawBackground();
+  platforms.forEach(drawPlatform);
+  enemies.forEach(drawEnemy);
+  drawPlayer();
+}
+function loop(t){
+  if(!running)return;
+  const dt=Math.min((t-last)/1000,.032); last=t;
+  update(dt); draw();
+  requestAnimationFrame(loop);
+}
+reset(); draw();
+</script>
+</body>
+</html>
